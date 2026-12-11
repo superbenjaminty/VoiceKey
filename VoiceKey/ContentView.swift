@@ -8,6 +8,7 @@ final class Store: ObservableObject {
     @Published var language: String
     @Published var holdToTalk: Bool
     @Published var clipboardOnly: Bool
+    @Published var keepAlive: Bool
 
     init() {
         baseURL = Cfg.baseURL
@@ -15,6 +16,7 @@ final class Store: ObservableObject {
         language = Cfg.language
         holdToTalk = Cfg.holdToTalk
         clipboardOnly = Cfg.clipboardOnly
+        keepAlive = Cfg.bool("keepAlive", fallback: true)
     }
 
     func save() {
@@ -23,6 +25,7 @@ final class Store: ObservableObject {
         Cfg.save(language.trimmingCharacters(in: .whitespacesAndNewlines), for: Cfg.kLanguage)
         Cfg.save(holdToTalk, for: Cfg.kHoldToTalk)
         Cfg.save(clipboardOnly, for: Cfg.kClipboardOnly)
+        Cfg.save(keepAlive, for: "keepAlive")
     }
 }
 
@@ -35,7 +38,10 @@ struct ContentView: View {
     @State private var errorText = ""
     @State private var saved = false
     @State private var logText = ""
-    @State private var copyHint = "" 
+    @State private var copyHint = ""
+    @State private var engineText = "—"
+    @State private var bridgeHint = ""
+    @State private var ticker: Timer? 
 
     var body: some View {
         NavigationStack {
@@ -61,6 +67,30 @@ struct ContentView: View {
                     Text("交互")
                 } footer: {
                     Text("默认关闭第一个开关：点一下开始录音，再点一下结束。个别 App 不吃插入文字，就开剪贴板模式手动粘贴。")
+                }
+
+                Section {
+                    HStack {
+                        Text("引擎状态")
+                        Spacer()
+                        Text(engineText)
+                            .foregroundStyle(.secondary)
+                    }
+                    Toggle("后台常驻（免跳转的关键）", isOn: $store.keepAlive)
+                        .onChange(of: store.keepAlive) { _ in store.save() }
+                    HStack(spacing: 14) {
+                        Button("引擎自测开始") { Bridge.sendCommand("start") }
+                        Button("结束并识别") { Bridge.sendCommand("stop") }
+                    }
+                    if !bridgeHint.isEmpty {
+                        Text(bridgeHint)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("后台录音引擎")
+                } footer: {
+                    Text("录音实际发生在这个 App 里（键盘只是发指令），音频会话用「录音笔」语义，不会触发通话检测。后台常驻靠一条静音播放维持进程，关掉它就只能退回键盘内 WebView 录音。")
                 }
 
                 Section {
@@ -158,10 +188,30 @@ struct ContentView: View {
             }
             .onAppear {
                 store.save()
+                VoiceEngine.shared.bootstrap()
                 AudioRecorder.requestMicPermission { _ in }
                 logText = Log.read()
+                refreshEngine()
+                ticker?.invalidate()
+                ticker = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
+                    refreshEngine()
+                }
+            }
+            .onDisappear {
+                ticker?.invalidate()
+                ticker = nil
             }
         }
+    }
+
+    private func refreshEngine() {
+        let phase = VoiceEngine.shared.phase.rawValue
+        let st = Bridge.readState()
+        engineText = "\(phase) / \(st.state)"
+        var parts: [String] = []
+        if !st.text.isEmpty { parts.append("结果：\(st.text)") }
+        if !st.error.isEmpty { parts.append("错误：\(st.error)") }
+        bridgeHint = parts.joined(separator: "\n")
     }
 
     private func toggleTest() {
