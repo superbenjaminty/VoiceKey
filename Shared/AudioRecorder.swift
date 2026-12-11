@@ -4,6 +4,12 @@ import Combine
 
 /// 录音落到 App Group 容器的临时文件里，不在内存里攒 PCM。
 /// 键盘扩展的内存上限只有几十 MB，这一点是必须的。
+///
+/// v1.3 起改成三级降级：
+///   1) AVAudioRecorder + .record
+///   2) AVAudioRecorder + .playAndRecord（.mixWithOthers）
+///   3) AVAudioEngine 直接抓 inputNode（前两条在扩展里都可能被拒）
+/// 每一步都写日志，失败能看到卡在哪层。
 final class AudioRecorder: ObservableObject {
 
     @Published var isRecording = false
@@ -14,6 +20,9 @@ final class AudioRecorder: ObservableObject {
     private var recorder: AVAudioRecorder?
     private var meterTimer: Timer?
 
+    private var engine: AVAudioEngine?
+    private var engineURL: URL?
+
     private var tempDirectory: URL {
         if let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Cfg.appGroupID) {
             return container.appendingPathComponent("VoiceKeyTmp", isDirectory: true)
@@ -23,8 +32,24 @@ final class AudioRecorder: ObservableObject {
 
     private func newFileURL() -> URL {
         let dir = tempDirectory
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: nil)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: nil)
+        } catch {
+            Log.add("mkdir FAIL \(error.localizedDescription)")
+        }
         return dir.appendingPathComponent("rec-\(UUID().uuidString).wav")
+    }
+
+    private var recorderSettings: [String: Any] {
+        [
+            AVFormatIDKey: Int(kAudioFormatLinearPCM),
+            AVSampleRateKey: 16000.0,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+            AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
+        ]
     }
 
     /// 只用 AVAudioSession 的老接口，保证 iOS 16 与旧 SDK 都能编过。
@@ -47,75 +72,112 @@ final class AudioRecorder: ObservableObject {
         }
     }
 
-    /// 录音。
-    /// 关键取舍：setCategory / setActive 失败不再直接抛错——在键盘扩展里这两个调用
-    /// 经常因为宿主 App 正占着音频会话而返回 -50 或 561017449，但只要权限在，
-    /// AVAudioRecorder 自己仍能开录音。所以这里把错误记进日志，继续往下走。
+    // MARK: - 启动
+
     func start() throws {
         let session = AVAudioSession.sharedInstance()
-        Log.add("START \(Cfg.versionText) perm=\(Self.permissionText()) cat=\(session.category.rawValue)")
+        Log.add("START \(Cfg.versionText) perm=\(Self.permissionText()) cat=\(session.category.rawValue) input=\(session.isInputAvailable)")
 
-        // 先用 .record；不行再退到 .playAndRecord（扩展里后者往往更容易拿到麦克风）
         let candidates: [(AVAudioSession.Category, AVAudioSession.CategoryOptions)] = [
             (.record, [.allowBluetooth]),
-            (.playAndRecord, [.mixWithOthers, .allowBluetooth, .defaultToSpeaker])
+            (.playAndRecord, [.mixWithOthers, .allowBluetooth, .defaultToSpeaker]),
+            (.playAndRecord, [.mixWithOthers])
         ]
+
         for (cat, opts) in candidates {
             do {
                 try session.setCategory(cat, mode: .default, options: opts)
-                Log.add("setCategory \(cat.rawValue) ok")
-                break
             } catch {
                 let e = error as NSError
                 Log.add("setCategory \(cat.rawValue) FAIL \(e.domain)#\(e.code)")
+                continue
+            }
+            do {
+                try session.setActive(true, options: [])
+            } catch {
+                let e = error as NSError
+                Log.add("setActive FAIL \(e.domain)#\(e.code)")
+            }
+
+            if let r = tryRecorder(tag: cat.rawValue) {
+                recorder = r
+                isRecording = true
+                Cfg.save("ok", for: Cfg.kLastError)
+                Log.add("RECORDING recorder cat=\(cat.rawValue)")
+                startMetering()
+                return
             }
         }
 
+        // 录音器两条路都不行，换 AVAudioEngine
+        if tryEngine() {
+            isRecording = true
+            Cfg.save("ok-engine", for: Cfg.kLastError)
+            Log.add("RECORDING engine")
+            return
+        }
+
+        let msg = "E3 录音启动失败：录音器与引擎都被拒（详见 App 诊断日志）"
+        Cfg.save(msg, for: Cfg.kLastError)
+        throw SpeechError(message: msg)
+    }
+
+    private func tryRecorder(tag: String) -> AVAudioRecorder? {
+        let url = newFileURL()
         do {
-            try session.setActive(true, options: [])
-            Log.add("setActive ok")
+            let r = try AVAudioRecorder(url: url, settings: recorderSettings)
+            r.isMeteringEnabled = true
+            let prepared = r.prepareToRecord()
+            let started = r.record()
+            Log.add("rec[\(tag)] prepared=\(prepared) start=\(started)")
+            if started { return r }
+            r.stop()
+            try? FileManager.default.removeItem(at: url)
+            return nil
         } catch {
             let e = error as NSError
-            Log.add("setActive FAIL \(e.domain)#\(e.code)")
+            Log.add("rec[\(tag)] init FAIL \(e.domain)#\(e.code)")
+            return nil
+        }
+    }
+
+    private func tryEngine() -> Bool {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playAndRecord, mode: .default,
+                                 options: [.mixWithOthers, .allowBluetooth, .defaultToSpeaker])
+        try? session.setActive(true, options: [])
+
+        let e = AVAudioEngine()
+        let input = e.inputNode
+        let fmt = input.inputFormat(forBus: 0)
+        guard fmt.sampleRate > 0, fmt.channelCount > 0 else {
+            Log.add("engine: 拿不到输入格式 sr=\(fmt.sampleRate) ch=\(fmt.channelCount)")
+            return false
         }
 
         let url = newFileURL()
-        let settings: [String: Any] = [
-            AVFormatIDKey: Int(kAudioFormatLinearPCM),
-            AVSampleRateKey: 16000.0,
-            AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 16,
-            AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false,
-            AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
-        ]
-
-        let r: AVAudioRecorder
         do {
-            r = try AVAudioRecorder(url: url, settings: settings)
+            let file = try AVAudioFile(forWriting: url, settings: fmt.settings)
+            input.installTap(onBus: 0, bufferSize: 2048, format: fmt) { buffer, _ in
+                try? file.write(from: buffer)
+            }
+            e.prepare()
+            try e.start()
+            engine = e
+            engineURL = url
+            Log.add("engine started sr=\(Int(fmt.sampleRate)) ch=\(fmt.channelCount)")
+            return true
         } catch {
-            let e = error as NSError
-            let msg = "E2 建录音器失败 \(e.domain)#\(e.code)（详见 App 诊断日志）"
-            Cfg.save(msg, for: Cfg.kLastError)
-            Log.add("recorder init FAIL \(e.domain)#\(e.code)")
-            throw SpeechError(message: msg)
+            let err = error as NSError
+            Log.add("engine FAIL \(err.domain)#\(err.code)")
+            input.removeTap(onBus: 0)
+            e.stop()
+            try? FileManager.default.removeItem(at: url)
+            return false
         }
-
-        r.isMeteringEnabled = true
-        r.prepareToRecord()
-        guard r.record() else {
-            let msg = "E3 录音器拒绝启动（详见 App 诊断日志）"
-            Cfg.save(msg, for: Cfg.kLastError)
-            Log.add("record() returned false; prepared=\(r.isRecording)")
-            throw SpeechError(message: msg)
-        }
-
-        Cfg.save("ok", for: Cfg.kLastError)
-        Log.add("RECORDING")
-        recorder = r
-        isRecording = true
-        startMetering()
     }
+
+    // MARK: - 停止
 
     @discardableResult
     func stop() -> URL? {
@@ -123,6 +185,18 @@ final class AudioRecorder: ObservableObject {
         meterTimer = nil
         level = 0
         onLevel?(0)
+
+        if let e = engine {
+            e.inputNode.removeTap(onBus: 0)
+            e.stop()
+            engine = nil
+            let url = engineURL
+            engineURL = nil
+            isRecording = false
+            deactivateSession()
+            Log.add("engine stopped")
+            return url
+        }
 
         guard let r = recorder else {
             isRecording = false
@@ -133,6 +207,7 @@ final class AudioRecorder: ObservableObject {
         recorder = nil
         isRecording = false
         deactivateSession()
+        Log.add("recorder stopped")
         return url
     }
 
