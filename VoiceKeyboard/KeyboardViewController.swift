@@ -67,10 +67,10 @@ final class KeyboardViewController: UIInputViewController {
 
         statusLabel = UILabel()
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
-        statusLabel.font = .systemFont(ofSize: 12, weight: .regular)
+        statusLabel.font = .systemFont(ofSize: 11, weight: .regular)
         statusLabel.textColor = UIColor(white: 0.92, alpha: 1)
         statusLabel.textAlignment = .center
-        statusLabel.numberOfLines = 2
+        statusLabel.numberOfLines = 4
         view.addSubview(statusLabel)
 
         globeButton = UIButton(type: .system)
@@ -131,6 +131,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     @objc private func startRecording() {
+        Log.add("tap mic fullAccess=\(hasFullAccess) configured=\(Cfg.isConfigured) perm=\(AudioRecorder.permissionText())")
         guard !busy else { return }
         guard hasFullAccess else {
             setStatus("需要到 设置-通用-键盘 里打开「允许完全访问」")
@@ -167,7 +168,8 @@ final class KeyboardViewController: UIInputViewController {
             setStatus(Cfg.holdToTalk ? "正在录音…松手上屏" : "正在录音…再点一次结束")
         } catch {
             micButton.backgroundColor = accent
-            setStatus("录音启动失败：\(error.localizedDescription)")
+            Log.add("start FAIL \(error.localizedDescription)")
+            setStatus("\(error.localizedDescription) ｜ 详情见 App「诊断」")
         }
     }
 
@@ -220,6 +222,12 @@ final class KeyboardViewController: UIInputViewController {
         advanceToNextInputMode()
     }
 
+    private var versionTag: String {
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        return "v\(v)(\(b))"
+    }
+
     private func setStatus(_ text: String) {
         statusLabel.text = text
     }
@@ -232,7 +240,7 @@ final class KeyboardViewController: UIInputViewController {
         } else if !AudioRecorder.micPermissionGranted() {
             setStatus("先在「语音键」App 里允许麦克风")
         } else {
-            setStatus(Cfg.holdToTalk ? "按住说话，松手出字" : "点一下开始，再点结束")
+            setStatus("\(versionTag) · " + (Cfg.holdToTalk ? "按住说话，松手出字" : "点一下开始，再点结束"))
         }
     }
 }

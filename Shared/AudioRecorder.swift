@@ -53,22 +53,30 @@ final class AudioRecorder: ObservableObject {
     /// AVAudioRecorder 自己仍能开录音。所以这里把错误记进日志，继续往下走。
     func start() throws {
         let session = AVAudioSession.sharedInstance()
-        var notes: [String] = ["perm=\(Self.permissionText())"]
+        Log.add("START \(Cfg.versionText) perm=\(Self.permissionText()) cat=\(session.category.rawValue)")
 
-        do {
-            try session.setCategory(.record, mode: .default, options: [.allowBluetooth])
-            notes.append("cat=ok")
-        } catch {
-            let e = error as NSError
-            notes.append("cat=\(e.domain)#\(e.code)")
+        // 先用 .record；不行再退到 .playAndRecord（扩展里后者往往更容易拿到麦克风）
+        let candidates: [(AVAudioSession.Category, AVAudioSession.CategoryOptions)] = [
+            (.record, [.allowBluetooth]),
+            (.playAndRecord, [.mixWithOthers, .allowBluetooth, .defaultToSpeaker])
+        ]
+        for (cat, opts) in candidates {
+            do {
+                try session.setCategory(cat, mode: .default, options: opts)
+                Log.add("setCategory \(cat.rawValue) ok")
+                break
+            } catch {
+                let e = error as NSError
+                Log.add("setCategory \(cat.rawValue) FAIL \(e.domain)#\(e.code)")
+            }
         }
 
         do {
             try session.setActive(true, options: [])
-            notes.append("active=ok")
+            Log.add("setActive ok")
         } catch {
             let e = error as NSError
-            notes.append("active=\(e.domain)#\(e.code)")
+            Log.add("setActive FAIL \(e.domain)#\(e.code)")
         }
 
         let url = newFileURL()
@@ -87,20 +95,23 @@ final class AudioRecorder: ObservableObject {
             r = try AVAudioRecorder(url: url, settings: settings)
         } catch {
             let e = error as NSError
-            let msg = "建录音器失败：\(e.domain)#\(e.code) [\(notes.joined(separator: ","))]"
+            let msg = "E2 建录音器失败 \(e.domain)#\(e.code)（详见 App 诊断日志）"
             Cfg.save(msg, for: Cfg.kLastError)
+            Log.add("recorder init FAIL \(e.domain)#\(e.code)")
             throw SpeechError(message: msg)
         }
 
         r.isMeteringEnabled = true
         r.prepareToRecord()
         guard r.record() else {
-            let msg = "录音未启动 [\(notes.joined(separator: ","))]"
+            let msg = "E3 录音器拒绝启动（详见 App 诊断日志）"
             Cfg.save(msg, for: Cfg.kLastError)
+            Log.add("record() returned false; prepared=\(r.isRecording)")
             throw SpeechError(message: msg)
         }
 
-        Cfg.save("ok [\(notes.joined(separator: ","))]", for: Cfg.kLastError)
+        Cfg.save("ok", for: Cfg.kLastError)
+        Log.add("RECORDING")
         recorder = r
         isRecording = true
         startMetering()

@@ -34,6 +34,8 @@ struct ContentView: View {
     @State private var result = ""
     @State private var errorText = ""
     @State private var saved = false
+    @State private var logText = ""
+    @State private var copyHint = "" 
 
     var body: some View {
         NavigationStack {
@@ -89,16 +91,35 @@ struct ContentView: View {
 
                 Section {
                     HStack {
+                        Text("版本")
+                        Spacer()
+                        Text(Cfg.versionText)
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack {
                         Text("麦克风权限")
                         Spacer()
                         Text(AudioRecorder.permissionText())
                             .foregroundStyle(.secondary)
                     }
-                    if !Cfg.lastError.isEmpty {
-                        Text(Cfg.lastError)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                    ScrollView {
+                        Text(logText)
+                            .font(.system(size: 10, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .textSelection(.enabled)
+                    }
+                    .frame(height: 170)
+                    HStack {
+                        Button("刷新") { logText = Log.read() }
+                        Button("复制日志") {
+                            UIPasteboard.general.string = logText
+                            copyHint = "已复制"
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copyHint = "" }
+                        }
+                        Button("清空") { Log.clear(); logText = Log.read() }
+                        if !copyHint.isEmpty {
+                            Text(copyHint).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     Button("打开本 App 的系统设置") {
                         if let u = URL(string: UIApplication.openSettingsURLString) {
@@ -106,9 +127,9 @@ struct ContentView: View {
                         }
                     }
                 } header: {
-                    Text("诊断")
+                    Text("诊断日志")
                 } footer: {
-                    Text("键盘里录音失败时，这里能看到权限状态和最近一次录音的错误码。")
+                    Text("键盘里点麦克风失败时，把下面这段日志复制发我，能直接看出卡在哪一步。")
                 }
 
                 Section {
@@ -138,6 +159,7 @@ struct ContentView: View {
             .onAppear {
                 store.save()
                 AudioRecorder.requestMicPermission { _ in }
+                logText = Log.read()
             }
         }
     }

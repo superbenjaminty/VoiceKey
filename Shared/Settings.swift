@@ -47,4 +47,54 @@ enum Cfg {
     static var clipboardOnly: Bool { bool(kClipboardOnly, fallback: false) }
     static var isConfigured: Bool { !baseURL.isEmpty }
     static var lastError: String { string(kLastError) }
+
+    /// 版本号，用来确认手机上跑的到底是哪一版（巨魔覆盖安装后键盘进程可能还是旧的）
+    static var versionText: String {
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        let ext = Bundle.main.bundlePath.hasSuffix(".appex") ? "扩展" : "App"
+        return "\(ext) v\(v)(\(b))"
+    }
+}
+
+/// 极简日志：写进 App Group 的 log.txt，容器 App 里直接看。
+/// 键盘扩展里失败时，系统日志很难捞，这个文件是唯一可靠的取证手段。
+enum Log {
+    private static var fileURL: URL? {
+        let dir: URL?
+        if let c = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Cfg.appGroupID) {
+            dir = c
+        } else {
+            dir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        }
+        guard let d = dir else { return nil }
+        return d.appendingPathComponent("log.txt")
+    }
+
+    static func add(_ message: String) {
+        let df = DateFormatter()
+        df.dateFormat = "MM-dd HH:mm:ss"
+        let line = "\(df.string(from: Date())) \(message)"
+        NSLog("[VoiceKey] %@", message)
+        guard let url = fileURL else { return }
+        var text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        text += line + "\n"
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        if lines.count > 300 {
+            text = lines.suffix(300).joined(separator: "\n")
+            if !text.hasSuffix("\n") { text += "\n" }
+        }
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    static func read() -> String {
+        guard let url = fileURL, let t = try? String(contentsOf: url, encoding: .utf8), !t.isEmpty else {
+            return "（暂无日志：键盘还没被点过，或 App Group 没生效）"
+        }
+        return t
+    }
+
+    static func clear() {
+        if let url = fileURL { try? "".write(to: url, atomically: true, encoding: .utf8) }
+    }
 }
