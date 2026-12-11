@@ -1,0 +1,73 @@
+name: build-ipa
+
+# 手动触发，或推到 main 时自动编
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    # 云端 macOS runner，跟本地 CPU 无关（AMD 黑苹果也能出包）
+    runs-on: macos-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: 取代码
+        uses: actions/checkout@v4
+
+      - name: 环境信息
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos || true
+
+      - name: 安装 xcodegen
+        run: brew install xcodegen
+
+      - name: 生成工程
+        run: xcodegen generate --spec project.yml
+
+      - name: 编译（真机 arm64，免签）
+        run: |
+          xcodebuild -project VoiceKey.xcodeproj -scheme VoiceKey -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: 补 Ad-Hoc entitlements（App Group 必须留着，否则键盘读不到配置）
+        run: |
+          set -e
+          APP=build/Build/Products/Release-iphoneos/VoiceKey.app
+          EXT="$APP/PlugIns/VoiceKeyboard.appex"
+          if [ ! -d "$EXT" ]; then
+            echo "::error::键盘扩展没编进去：$EXT"
+            ls -R "$APP" | head -50
+            exit 1
+          fi
+          codesign --force --sign - --timestamp=none \
+            --entitlements Support/VoiceKeyboard.entitlements "$EXT"
+          codesign --force --sign - --timestamp=none \
+            --entitlements Support/VoiceKey.entitlements "$APP"
+          echo "--- 校验两者 entitlements ---"
+          codesign -d --entitlements - "$APP" 2>&1 | head -20
+          codesign -d --entitlements - "$EXT" 2>&1 | head -20
+
+      - name: 打包 ipa
+        run: |
+          set -e
+          rm -rf out && mkdir -p out/Payload
+          cp -R build/Build/Products/Release-iphoneos/VoiceKey.app out/Payload/
+          ( cd out && zip -qry ../VoiceKey.ipa Payload )
+          ls -lh VoiceKey.ipa
+          unzip -l VoiceKey.ipa | head -20
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: VoiceKey-ipa
+          path: VoiceKey.ipa
+          if-no-files-found: error
+          retention-days: 30
