@@ -140,8 +140,24 @@ final class KeyboardViewController: UIInputViewController {
             setStatus("先在「语音键」App 里填服务端地址")
             return
         }
-        guard AudioRecorder.micPermissionGranted() else {
-            setStatus("先在「语音键」App 里允许麦克风")
+
+        // 键盘扩展弹不出系统授权框，但可以在“还没问过”时触发一次。
+        // 若宿主 App 之前问过并拒了，这里只会拿到 denied，只能去设置里开。
+        let perm = AVAudioSession.sharedInstance().recordPermission
+        if perm == .undetermined {
+            setStatus("正在请求麦克风权限，请点「允许」")
+            AudioRecorder.requestMicPermission { [weak self] granted in
+                guard let self = self else { return }
+                if granted {
+                    self.startRecording()
+                } else {
+                    self.setStatus("麦克风被拒绝：设置 → 语音键 → 打开「麦克风」")
+                }
+            }
+            return
+        }
+        guard perm == .granted else {
+            setStatus("麦克风被拒绝：设置 → 语音键 → 打开「麦克风」")
             return
         }
 

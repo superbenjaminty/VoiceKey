@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import AVFoundation
 
 final class Store: ObservableObject {
@@ -84,6 +85,30 @@ struct ContentView: View {
                     Text("自测")
                 } footer: {
                     Text("在 App 里录一段，走同一个接口转写，用来确认地址和网关没问题。")
+                }
+
+                Section {
+                    HStack {
+                        Text("麦克风权限")
+                        Spacer()
+                        Text(AudioRecorder.permissionText())
+                            .foregroundStyle(.secondary)
+                    }
+                    if !Cfg.lastError.isEmpty {
+                        Text(Cfg.lastError)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                    Button("打开本 App 的系统设置") {
+                        if let u = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(u)
+                        }
+                    }
+                } header: {
+                    Text("诊断")
+                } footer: {
+                    Text("键盘里录音失败时，这里能看到权限状态和最近一次录音的错误码。")
                 }
 
                 Section {

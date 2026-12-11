@@ -32,16 +32,44 @@ final class AudioRecorder: ObservableObject {
         AVAudioSession.sharedInstance().recordPermission == .granted
     }
 
+    static func permissionText() -> String {
+        switch AVAudioSession.sharedInstance().recordPermission {
+        case .granted: return "已允许"
+        case .denied: return "已拒绝"
+        case .undetermined: return "还没问过"
+        @unknown default: return "未知"
+        }
+    }
+
     static func requestMicPermission(_ completion: ((Bool) -> Void)? = nil) {
         AVAudioSession.sharedInstance().requestRecordPermission { granted in
             DispatchQueue.main.async { completion?(granted) }
         }
     }
 
+    /// 录音。
+    /// 关键取舍：setCategory / setActive 失败不再直接抛错——在键盘扩展里这两个调用
+    /// 经常因为宿主 App 正占着音频会话而返回 -50 或 561017449，但只要权限在，
+    /// AVAudioRecorder 自己仍能开录音。所以这里把错误记进日志，继续往下走。
     func start() throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .default, options: [.allowBluetooth])
-        try session.setActive(true, options: [])
+        var notes: [String] = ["perm=\(Self.permissionText())"]
+
+        do {
+            try session.setCategory(.record, mode: .default, options: [.allowBluetooth])
+            notes.append("cat=ok")
+        } catch {
+            let e = error as NSError
+            notes.append("cat=\(e.domain)#\(e.code)")
+        }
+
+        do {
+            try session.setActive(true, options: [])
+            notes.append("active=ok")
+        } catch {
+            let e = error as NSError
+            notes.append("active=\(e.domain)#\(e.code)")
+        }
 
         let url = newFileURL()
         let settings: [String: Any] = [
@@ -54,12 +82,25 @@ final class AudioRecorder: ObservableObject {
             AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
         ]
 
-        let r = try AVAudioRecorder(url: url, settings: settings)
-        r.isMeteringEnabled = true
-        guard r.record() else {
-            throw SpeechError(message: "录音启动失败")
+        let r: AVAudioRecorder
+        do {
+            r = try AVAudioRecorder(url: url, settings: settings)
+        } catch {
+            let e = error as NSError
+            let msg = "建录音器失败：\(e.domain)#\(e.code) [\(notes.joined(separator: ","))]"
+            Cfg.save(msg, for: Cfg.kLastError)
+            throw SpeechError(message: msg)
         }
 
+        r.isMeteringEnabled = true
+        r.prepareToRecord()
+        guard r.record() else {
+            let msg = "录音未启动 [\(notes.joined(separator: ","))]"
+            Cfg.save(msg, for: Cfg.kLastError)
+            throw SpeechError(message: msg)
+        }
+
+        Cfg.save("ok [\(notes.joined(separator: ","))]", for: Cfg.kLastError)
         recorder = r
         isRecording = true
         startMetering()

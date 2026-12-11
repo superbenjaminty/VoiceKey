@@ -16,6 +16,7 @@ enum Cfg {
     static let kLanguage = "language"
     static let kHoldToTalk = "holdToTalk"
     static let kClipboardOnly = "clipboardOnly"
+    static let kLastError = "lastError"
 
     private static var group: UserDefaults? {
         UserDefaults(suiteName: appGroupID)
@@ -45,4 +46,5 @@ enum Cfg {
     static var holdToTalk: Bool { bool(kHoldToTalk, fallback: false) }
     static var clipboardOnly: Bool { bool(kClipboardOnly, fallback: false) }
     static var isConfigured: Bool { !baseURL.isEmpty }
+    static var lastError: String { string(kLastError) }
 }
