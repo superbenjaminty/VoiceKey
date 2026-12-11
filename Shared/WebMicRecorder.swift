@@ -50,21 +50,58 @@ final class WebMicRecorder: NSObject, WKScriptMessageHandler, WKUIDelegate {
         FileManager.default.createFile(atPath: url.path, contents: nil)
         fileHandle = try? FileHandle(forWritingTo: url)
 
-        webView?.evaluateJavaScript("vkStart()") { _, err in
+        webView?.evaluateJavaScript("void vkStart()") { _, err in
             if let err = err { Log.add("vkStart error \(err.localizedDescription)") }
         }
         Log.add("begin -> \(url.lastPathComponent)")
     }
 
-    /// 返回录到的秒数（按 16k 单声道 16bit 估算）
+    /// 结束录音，返回 (秒数, 封好头的 WAV 路径)
     @discardableResult
-    func end() -> Double {
-        webView?.evaluateJavaScript("vkStop()")
+    func end() -> (seconds: Double, wav: URL?) {
+        webView?.evaluateJavaScript("void vkStop()")
         fileHandle?.closeFile()
         fileHandle = nil
         let secs = Double(bytes) / 32000.0
         Log.add(String(format: "END chunks=%d bytes=%d secs=%.1f peak=%.2f", chunks, bytes, secs, lastPeak))
-        return secs
+
+        guard bytes > 0, let pcm = fileURL else { return (secs, nil) }
+        let wav = Self.wrapPCM(asWAV: pcm)
+        if wav == nil { Log.add("WAV 封装失败") }
+        try? FileManager.default.removeItem(at: pcm)
+        return (secs, wav)
+    }
+
+    /// 16kHz / 单声道 / 16bit 的裸 PCM 加 44 字节 RIFF 头
+    private static func wrapPCM(asWAV pcmURL: URL) -> URL? {
+        guard let data = try? Data(contentsOf: pcmURL), !data.isEmpty else { return nil }
+        let sampleRate: UInt32 = 16000
+        let channels: UInt16 = 1
+        let bits: UInt16 = 16
+        let blockAlign = channels * bits / 8
+        let byteRate = sampleRate * UInt32(blockAlign)
+        let dataSize = UInt32(data.count)
+
+        var header = Data()
+        func str(_ s: String) { header.append(contentsOf: Array(s.utf8)) }
+        func u32(_ v: UInt32) { var x = v.littleEndian; withUnsafeBytes(of: &x) { header.append(contentsOf: $0) } }
+        func u16(_ v: UInt16) { var x = v.littleEndian; withUnsafeBytes(of: &x) { header.append(contentsOf: $0) } }
+
+        str("RIFF"); u32(36 + dataSize); str("WAVE")
+        str("fmt "); u32(16); u16(1); u16(channels); u32(sampleRate); u32(byteRate); u16(blockAlign); u16(bits)
+        str("data"); u32(dataSize)
+
+        var out = header
+        out.append(data)
+        let wavURL = pcmURL.deletingPathExtension().appendingPathExtension("wav")
+        do {
+            try out.write(to: wavURL)
+            Log.add("WAV \(wavURL.lastPathComponent) \(out.count) bytes")
+            return wavURL
+        } catch {
+            Log.add("WAV 写入失败 \(error.localizedDescription)")
+            return nil
+        }
     }
 
     private static func tempFile() -> URL {

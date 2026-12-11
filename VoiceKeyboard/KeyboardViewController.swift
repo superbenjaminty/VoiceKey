@@ -12,6 +12,7 @@ final class KeyboardViewController: UIInputViewController {
     private var globeButton: UIButton!
     private let mic = WebMicRecorder()
     private var recording = false
+    private var busy = false
 
     private let accent = UIColor(red: 0.20, green: 0.42, blue: 0.86, alpha: 1)
     private let accentHot = UIColor(red: 0.86, green: 0.24, blue: 0.24, alpha: 1)
@@ -93,14 +94,15 @@ final class KeyboardViewController: UIInputViewController {
             setStatus("先去 设置-通用-键盘 打开「允许完全访问」")
             return
         }
+        guard !busy else { return }
         if recording {
             recording = false
             micButton.backgroundColor = accent
-            let secs = mic.end()
-            if secs > 0.2 {
-                setStatus(String(format: "已录 %.1f 秒，详见 App 日志", secs))
+            let r = mic.end()
+            if let wav = r.wav, r.seconds > 0.3 {
+                transcribe(wav)
             } else {
-                setStatus("没录到数据，详见 App 日志")
+                setStatus(String(format: "没录到数据（%.1f 秒）", r.seconds))
             }
         } else {
             recording = true
@@ -108,6 +110,45 @@ final class KeyboardViewController: UIInputViewController {
             mic.begin()
             setStatus("录音中… 再点一次结束")
         }
+    }
+
+    // MARK: - 转写与上屏
+
+    private func transcribe(_ wav: URL) {
+        guard Cfg.isConfigured else {
+            setStatus("先在「语音键」App 里填网关地址")
+            try? FileManager.default.removeItem(at: wav)
+            return
+        }
+        busy = true
+        setStatus("识别中…")
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let text = try await SpeechClient.transcribe(audioFile: wav)
+                Log.add("stt ok: \(text.prefix(40))")
+                deliver(text)
+            } catch {
+                Log.add("stt FAIL \(error.localizedDescription)")
+                setStatus(error.localizedDescription)
+            }
+            try? FileManager.default.removeItem(at: wav)
+        }
+    }
+
+    private func deliver(_ raw: String) {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            setStatus("没识别出文字")
+            return
+        }
+        if Cfg.clipboardOnly {
+            UIPasteboard.general.string = text
+            setStatus("已复制到剪贴板，长按粘贴")
+            return
+        }
+        textDocumentProxy.insertText(text)
+        setStatus("已上屏 · 再说一句")
     }
 
     @objc private func nextKeyboard() {
@@ -131,6 +172,8 @@ final class KeyboardViewController: UIInputViewController {
             setStatus("需要「允许完全访问」才能录音")
         } else if recording {
             setStatus("录音中… 再点一次结束")
+        } else if busy {
+            setStatus("识别中…")
         } else {
             setStatus("\(versionTag) · 点麦克风测试录音通路")
         }

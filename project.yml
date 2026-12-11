@@ -27,8 +27,8 @@ targets:
       properties:
         CFBundleDisplayName: 语音键
         CFBundleName: VoiceKey
-        CFBundleShortVersionString: "2.0"
-        CFBundleVersion: "5"
+        CFBundleShortVersionString: "2.1"
+        CFBundleVersion: "6"
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
@@ -57,8 +57,8 @@ targets:
       properties:
         CFBundleDisplayName: 语音键
         CFBundleName: VoiceKeyboard
-        CFBundleShortVersionString: "2.0"
-        CFBundleVersion: "5"
+        CFBundleShortVersionString: "2.1"
+        CFBundleVersion: "6"
         NSMicrophoneUsageDescription: 用于录音并转写成文字。
         NSExtension:
           NSExtensionPointIdentifier: com.apple.keyboard-service
