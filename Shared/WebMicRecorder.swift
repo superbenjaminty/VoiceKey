@@ -180,7 +180,18 @@ final class WebMicRecorder: NSObject, WKScriptMessageHandler, WKUIDelegate {
         if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
           post({t:'error', v:'no getUserMedia'}); return;
         }
-        stream = await navigator.mediaDevices.getUserMedia({audio:true});
+        // 关键：关掉回声消除/降噪/自动增益。
+        // echoCancellation 会强制走语音处理通道（VPIO），把音频会话切成 voiceChat 模式，
+        // 巨魔录音机、系统通话检测都会把它当成一次 VoIP 通话，从而误触发通话录音。
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            channelCount: 1,
+            sampleRate: 16000,
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false
+          }
+        });
         var track = stream.getAudioTracks()[0];
         var s = track ? track.getSettings() : {};
         post({t:'state', v:'stream ok '+JSON.stringify(s)});
