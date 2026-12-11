@@ -90,7 +90,7 @@ enum Bridge {
 
     static func post(_ name: String) {
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-                                             name as CFString,
+                                             CFNotificationName(name),
                                              nil, nil, true)
     }
 
@@ -105,7 +105,7 @@ enum Bridge {
                                                 .takeUnretainedValue()
                                                 .block()
                                         },
-                                        name as CFString,
+                                        CFNotificationName(name),
                                         nil,
                                         .deliverImmediately)
     }
